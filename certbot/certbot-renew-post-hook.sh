@@ -3,7 +3,7 @@
 chown -R :letsencrypt \
     /etc/letsencrypt/live \
     /etc/letsencrypt/archive
-chmod g+rx
+chmod g+rx \
     /etc/letsencrypt/live \
     /etc/letsencrypt/archive
 chmod g+r \
