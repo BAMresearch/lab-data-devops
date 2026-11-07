@@ -1,0 +1,33 @@
+# dhcpcd-wait-online@.service
+# This waits for an IPv4 address on Ethernet, not proof that DNS or the public internet is
+# reachable. Also, with the 60-second timeout, systemd will let the target and dependent
+# services proceed after the wait fails; network-online.target is a boot-time synchronization
+# point, not a persistent connectivity monitor.
+#
+# With dhcpcd, add a small wait service that checks whether the network device has received
+# an address. When systemd-networkd-wait-online service won’t do that because networkd doesn’t
+# manage the interface. Enable with:
+#
+#   sudo systemctl disable --now systemd-networkd-wait-online.service
+#   sudo systemctl reset-failed systemd-networkd-wait-online.service
+#   sudo systemctl link ./dhcpcd-wait-online@.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable dhcpcd-wait-online@<interface>.service
+
+[Unit]
+Description=Wait for an IPv4 address on %I
+# Use the actual dhcpcd unit name in place of dhcpcd.service
+# if it’s an interface-specific unit such as dhcpcd@<interface>.service
+Wants=dhcpcd.service
+After=dhcpcd.service
+Before=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c 'until /usr/bin/ip -4 -o addr show dev %I scope global | /usr/bin/grep -q .; do /usr/bin/sleep 1; done'
+TimeoutStartSec=120s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=network-online.target
+
