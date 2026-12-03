@@ -1,0 +1,217 @@
+#!/bin/bash
+# nvidia-reload-if-needed
+#
+# Reloads the NVIDIA kernel module stack when the module files on disk
+# differ from the loaded ones (e.g. after a driver update), but only if
+# this can be done safely. Must run as root.
+#
+# Services in STOP_SERVICES are stopped before the reload and restarted
+# afterwards in reverse order (also on every early exit). The display
+# manager is only stopped if no graphical user session is active, unless
+# NVIDIA_RELOAD_FORCE=1 is set.
+#
+# Exit codes: 0 = reloaded or skipped (nothing to do / not safe),
+#             1 = error or incomplete reload (reboot required).
+#
+# [Created with Claude Opus 5.5 on 2026-12-03]
+
+set -u
+
+# Stop order; restart happens in reverse order. Units that do not exist
+# or are inactive are ignored.
+STOP_SERVICES=(display-manager nvidia-persistenced nvidia-powerd)
+
+# Seconds to wait for module references to drop after stopping services
+RELEASE_TIMEOUT=15
+
+# Unload order (dependents first); load order is the reverse
+STACK=(nvidia_drm nvidia_modeset nvidia_uvm nvidia_peermem nvidia)
+
+log() {
+    logger -s -t nvidia-reload -- "$*"
+}
+
+# in_list ITEM LIST... -> true if ITEM is one of LIST
+in_list() {
+    local x=$1
+    shift
+    [[ " $* " == *" $x "* ]]
+}
+
+if [[ $EUID -ne 0 ]]; then
+    echo "nvidia-reload: must run as root" >&2
+    exit 1
+fi
+
+# Prevent concurrent runs
+exec 9>/run/nvidia-reload.lock
+if ! flock -n 9; then
+    log "Another instance is running; skipping"
+    exit 0
+fi
+
+shopt -s nullglob
+
+# --- 1. Detect a driver change ------------------------------------------
+
+# Only the standard stack is considered; unrelated nvidia_* modules
+# (e.g. nvidia_wmi_ec_backlight) are ignored. Foreign modules that depend
+# on the stack are caught by the holder check below.
+mapfile -t loaded < <(awk '$1 ~ /^nvidia(_drm|_modeset|_uvm|_peermem)?$/ { print $1 }' /proc/modules)
+((${#loaded[@]})) || exit 0
+
+# If the loaded module version cannot be compared with the disk version,
+# skip the reload to avoid taking unnecessary risks.
+changed=0
+for m in "${loaded[@]}"; do
+    live="/sys/module/$m/srcversion"
+    disk="$(modinfo -F srcversion "$m" 2>/dev/null | head -n1)"
+
+    if [[ ! -r "$live" || -z "$disk" ]]; then
+        log "Cannot read srcversion for $m; skipping reload"
+        exit 0
+    fi
+
+    [[ "$(< "$live")" == "$disk" ]] || changed=1
+done
+
+((changed)) || exit 0
+
+# --- 2. Make sure no user session would be interrupted ------------------
+
+# Returns 0 if a graphical user session (X11/Wayland) exists. Greeter
+# sessions do not count. If logind cannot be queried, assume a session
+# is active (fail safe).
+graphical_session_active() {
+    local out id props
+    out=$(loginctl list-sessions --no-legend 2>/dev/null) || return 0
+
+    while read -r id _; do
+        [[ -n "$id" ]] || continue
+        props=$(loginctl show-session "$id" -p Type -p Class -p State 2>/dev/null) || continue
+        [[ $'\n'"$props" == *$'\n'Class=user* ]] || continue
+        [[ "$props" == *State=closing* ]] && continue
+        [[ "$props" =~ Type=(x11|wayland|mir) ]] && return 0
+    done <<< "$out"
+
+    return 1
+}
+
+if systemctl is-active --quiet display-manager \
+    && [[ "${NVIDIA_RELOAD_FORCE:-0}" != 1 ]] \
+    && graphical_session_active; then
+    log "Driver files changed, but a graphical session is active; skipping reload"
+    exit 0
+fi
+
+# --- 3. Stop services that hold the GPU ---------------------------------
+
+stopped=()
+
+# Invoked via the EXIT trap
+# shellcheck disable=SC2329
+restart_services() {
+    local i
+    for ((i = ${#stopped[@]} - 1; i >= 0; i--)); do
+        log "Starting ${stopped[i]}"
+        systemctl start "${stopped[i]}" || log "Could not restart ${stopped[i]}"
+    done
+}
+
+trap restart_services EXIT
+trap 'exit 1' INT TERM HUP
+
+for s in "${STOP_SERVICES[@]}"; do
+    systemctl is-active --quiet "$s" || continue
+
+    # Record before stopping so that a half-stopped unit is restarted too
+    stopped+=("$s")
+    log "Stopping $s"
+    if ! systemctl stop "$s"; then
+        log "Could not stop $s; skipping reload"
+        exit 0
+    fi
+done
+
+# --- 4. Wait until the stack can be unloaded completely -----------------
+
+# All-or-nothing precheck: every reference to a stack module must come
+# from another stack module. Open device files (/dev/nvidia*, the NVIDIA
+# DRM nodes), fbcon or foreign dependent modules (e.g. nvidia_vgpu_vfio)
+# add extra references. Sets $reason on failure.
+reason=""
+stack_is_free() {
+    local m h refcnt holders
+    for m in "${loaded[@]}"; do
+        [[ -d "/sys/module/$m" ]] || continue
+
+        if ! refcnt=$(< "/sys/module/$m/refcnt"); then
+            reason="cannot read refcnt of $m"
+            return 1
+        fi
+
+        holders=(/sys/module/"$m"/holders/*)
+        for h in "${holders[@]}"; do
+            if ! in_list "${h##*/}" "${STACK[@]}"; then
+                reason="$m is held by module ${h##*/}"
+                return 1
+            fi
+        done
+
+        if ((refcnt != ${#holders[@]})); then
+            reason="$m has $((refcnt - ${#holders[@]})) non-module reference(s); GPU still in use"
+            return 1
+        fi
+    done
+    return 0
+}
+
+deadline=$((SECONDS + RELEASE_TIMEOUT))
+until stack_is_free; do
+    if ((SECONDS >= deadline)); then
+        log "$reason; skipping reload"
+        exit 0
+    fi
+    sleep 1
+done
+
+# --- 5. Reload (critical section: do not get interrupted) ---------------
+
+trap '' INT TERM HUP
+
+for m in "${STACK[@]}"; do
+    [[ -d "/sys/module/$m" ]] || continue
+
+    if ! modprobe -r "$m"; then
+        nothing_unloaded=1
+        for x in "${loaded[@]}"; do
+            [[ -d "/sys/module/$x" ]] || nothing_unloaded=0
+        done
+
+        if ((nothing_unloaded)); then
+            log "Could not unload $m; nothing was changed, skipping reload"
+            exit 0
+        fi
+
+        # New dependent modules cannot be loaded on top of the old core
+        log "Partial unload of the NVIDIA stack (failed at $m); reboot required"
+        exit 1
+    fi
+done
+
+failed=0
+for ((i = ${#STACK[@]} - 1; i >= 0; i--)); do
+    m=${STACK[i]}
+    in_list "$m" "${loaded[@]}" || continue
+    modprobe "$m" || { log "Could not load $m"; failed=1; }
+done
+
+trap 'exit 1' INT TERM HUP
+
+if ((failed)); then
+    log "Reload incomplete; reboot required"
+    exit 1
+fi
+
+log "NVIDIA modules reloaded after a driver change"
+exit 0
