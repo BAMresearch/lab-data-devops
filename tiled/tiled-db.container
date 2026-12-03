@@ -1,0 +1,22 @@
+[Unit]
+Description=Postgres DB
+After=network-online.target
+
+[Container]
+User=postgres
+ContainerName=tiled-db
+Network=tiled.network
+Image=docker.io/library/postgres:16
+Volume=${TILED_DATA}/db:/var/lib/postgresql/data:rw,Z
+Environment=POSTGRES_USER=postgres
+Environment=POSTGRES_HOST_AUTH_METHOD=
+Environment=PGDATA=/var/lib/postgresql/data/pgdata
+Secret=tiled-db-pass,type=env,target=POSTGRES_PASSWORD
+
+[Service]
+Restart=always
+RestartSec=5s
+EnvironmentFile=/opt/lab-data-devops/host.env
+
+[Install]
+WantedBy=default.target

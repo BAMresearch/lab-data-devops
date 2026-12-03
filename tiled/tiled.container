@@ -1,0 +1,26 @@
+[Unit]
+Description=Tiled Server
+After=network-online.target
+Requires=tiled-db-init.service
+After=tiled-db-init.service
+
+[Container]
+ContainerName=tiled
+Network=tiled.network
+Image=ghcr.io/bluesky/tiled:latest
+Volume=${TILED_DATA}/config:/deploy/config:ro,Z
+Volume=${TILED_DATA}/storage:/storage:rw,Z
+Secret=tiled-db-pass,type=env,target=TILED_DATABASE_PASSWORD
+#Secret=tiled-apikey,type=env,target=TILED_SINGLE_USER_API_KEY
+Secret=tiled-secret-key,type=env,target=TILED_SECRET_KEY
+PublishPort=8300:8000
+# give access to file authenticator python module
+Environment=PYTHONPATH=/deploy/config/auth
+
+[Service]
+Restart=always
+RestartSec=5s
+EnvironmentFile=/opt/lab-data-devops/host.env
+
+[Install]
+WantedBy=default.target

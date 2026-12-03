@@ -1,0 +1,6 @@
+[Unit]
+Description=Tiled internal network
+
+[Network]
+# NetworkName not supported with podman 4.6
+# NetworkName=tiled
