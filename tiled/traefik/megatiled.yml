@@ -1,0 +1,15 @@
+http:
+  routers:
+    megatiled:
+      rule: 'Host(`megatiled.{{ env "FQDN" }}`)'
+      entryPoints: [websecure]
+      service: megatiled
+      tls: {}
+
+  services:
+    megatiled:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://host.loopback:8300"
+
