@@ -1,0 +1,37 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  timezone: "Europe/Berlin",
+  dependencyDashboard: true,
+  // Keep branches current so fast-forward/rebase merges stay possible
+  rebaseWhen: "behind-base-branch",
+
+  // OpenBIS is updated manually: its version must match another system.
+  // openbis.sh is not scanned by default anyway; this keeps it out explicitly.
+  ignorePaths: ["openbis/**"],
+
+  packageRules: [
+    {
+      // Second safeguard in case an OpenBIS image shows up in another file
+      matchPackageNames: ["/openbis/"],
+      enabled: false,
+    },
+    {
+      // Postgres major upgrades need a dump/restore or pg_upgrade; do them manually
+      matchPackageNames: ["/(^|\\/)postgres$/"],
+      matchUpdateTypes: ["major"],
+      enabled: false,
+    },
+    {
+      // Renovate releases on every merge; one self-update per month is enough
+      matchPackageNames: ["/renovatebot\\/renovate$/"],
+      schedule: ["on the first day of the month"],
+      updateNotScheduled: false,
+    },
+  ],
+
+  // pin floating tags (traefik:v3, tiled:latest, postgres:16, jupyterhub:5)
+  // to digests, so Renovate also proposes minor/patch updates
+  // and rebuilds instead of only new major tags.
+  pinDigests: true,
+}
