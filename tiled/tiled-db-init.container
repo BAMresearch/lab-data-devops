@@ -4,7 +4,7 @@ Requires=tiled-db.service
 After=tiled-db.service
 
 [Container]
-Image=docker.io/library/postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+Image=docker.io/library/postgres:16.13
 # same network as postgres and tiled
 Network=tiled.network
 # admin login for psql
