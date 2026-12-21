@@ -7,7 +7,7 @@ After=tiled-db-init.service
 [Container]
 ContainerName=tiled
 Network=tiled.network
-Image=ghcr.io/bluesky/tiled:latest
+Image=ghcr.io/bluesky/tiled:latest@sha256:f0c7c43e71f9e033ec6e95397c069d026a7d83b31f41ae2b0980be0c3564945d
 Volume=${TILED_DATA}/config:/deploy/config:ro,Z
 Volume=${TILED_DATA}/storage:/storage:rw,Z
 Secret=tiled-db-pass,type=env,target=TILED_DATABASE_PASSWORD
