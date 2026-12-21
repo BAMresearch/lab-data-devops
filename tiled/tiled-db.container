@@ -6,7 +6,7 @@ After=network-online.target
 User=postgres
 ContainerName=tiled-db
 Network=tiled.network
-Image=docker.io/library/postgres:16.13
+Image=docker.io/library/postgres:16.16
 Volume=${TILED_DATA}/db:/var/lib/postgresql/data:rw,Z
 Environment=POSTGRES_USER=postgres
 Environment=POSTGRES_HOST_AUTH_METHOD=
